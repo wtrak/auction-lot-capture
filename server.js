@@ -15,7 +15,7 @@ const PORT = process.env.PORT || 3000;
 const DATA_DIR = path.join(__dirname, 'data');
 const STATE_PATH = path.join(DATA_DIR, 'state.json');
 const TOKEN_PATH = path.join(DATA_DIR, 'google-token.json');
-const MASTER_FOLDER_NAME = process.env.MASTER_FOLDER_NAME || 'Auction Lot Photos';
+const MASTER_FOLDER_NAME = 'Photographed Items 2';
 const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
 const DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive'];
 
@@ -27,13 +27,13 @@ async function ensureState() {
   try {
     const raw = await fs.readFile(STATE_PATH, 'utf8');
     const state = JSON.parse(raw);
-    if (!state.nextLocator) state.nextLocator = 'A1';
+    if (!validateLocator(state.nextLocator)) state.nextLocator = '1A';
     if (!state.masterFolderId && process.env.GOOGLE_DRIVE_MASTER_FOLDER_ID) {
       state.masterFolderId = process.env.GOOGLE_DRIVE_MASTER_FOLDER_ID;
     }
     return state;
   } catch {
-    const state = { nextLocator: 'A1', masterFolderId: process.env.GOOGLE_DRIVE_MASTER_FOLDER_ID || null };
+    const state = { nextLocator: '1A', masterFolderId: process.env.GOOGLE_DRIVE_MASTER_FOLDER_ID || null };
     await saveState(state);
     return state;
   }
@@ -49,48 +49,20 @@ function normalizeLocator(code) {
 }
 
 function validateLocator(code) {
-  return /^([A-Z]+)([1-9][0-9]?)$/.test(normalizeLocator(code));
-}
-
-function lettersToNumber(letters) {
-  let total = 0;
-  for (const char of letters) {
-    total = total * 26 + (char.charCodeAt(0) - 64);
-  }
-  return total;
+  return /^[1-9]\d*[A-Z]$/.test(normalizeLocator(code));
 }
 
 function locatorToIndex(code) {
-  const match = /^([A-Z]+)([1-9][0-9]?)$/.exec(normalizeLocator(code));
-  if (!match) throw new Error('Invalid locator format. Use A1 through Z99, AA1, etc.');
-  return (lettersToNumber(match[1]) - 1) * 99 + Number(match[2]);
+  const match = /^([1-9]\d*)([A-Z])$/.exec(normalizeLocator(code));
+  if (!match) throw new Error('Invalid locator format. Use 1A through 1Z, 2A, etc.');
+  return (BigInt(match[1]) - 1n) * 26n + BigInt(match[2].charCodeAt(0) - 64);
 }
 
 function nextLocator(code) {
-  const match = /^([A-Z]+)([1-9][0-9]?)$/.exec(normalizeLocator(code));
-  if (!match) throw new Error('Invalid locator format. Use A1 through Z99, AA1, etc.');
-
-  const letters = match[1];
-  const number = Number(match[2]);
-
-  if (number < 99) return `${letters}${number + 1}`;
-  return `${incrementLetters(letters)}1`;
-}
-
-function incrementLetters(letters) {
-  const chars = letters.split('');
-  let i = chars.length - 1;
-
-  while (i >= 0) {
-    if (chars[i] !== 'Z') {
-      chars[i] = String.fromCharCode(chars[i].charCodeAt(0) + 1);
-      return chars.join('');
-    }
-    chars[i] = 'A';
-    i--;
-  }
-
-  return 'A' + chars.join('');
+  const match = /^([1-9]\d*)([A-Z])$/.exec(normalizeLocator(code));
+  if (!match) throw new Error('Invalid locator format. Use 1A through 1Z, 2A, etc.');
+  if (match[2] === 'Z') return (BigInt(match[1]) + 1n).toString() + 'A';
+  return match[1] + String.fromCharCode(match[2].charCodeAt(0) + 1);
 }
 
 function isInvalidGrant(error) {
@@ -171,25 +143,19 @@ function escapeDriveQueryValue(value) {
 }
 
 async function findOrCreateMasterFolder(drive, state) {
-  const envFolderId = process.env.GOOGLE_DRIVE_MASTER_FOLDER_ID;
-  if (envFolderId) {
-    state.masterFolderId = envFolderId;
-    return envFolderId;
-  }
-
-  if (state.masterFolderId) return state.masterFolderId;
-
-  const created = await drive.files.create({
-    requestBody: {
-      name: MASTER_FOLDER_NAME,
-      mimeType: DRIVE_FOLDER_MIME,
-    },
-    fields: 'id, webViewLink',
+  // Intentionally require a dedicated destination. Never fall back to the
+  // original app's folder or silently create a replacement after a redeploy.
+  const folderId = process.env.GOOGLE_DRIVE_MASTER_FOLDER_ID?.trim();
+  if (!folderId) throw new Error('Set GOOGLE_DRIVE_MASTER_FOLDER_ID to Photographed Items 2 in Render.');
+  const { data } = await drive.files.get({
+    fileId: folderId,
+    fields: 'id,name,mimeType,trashed',
   });
-
-  state.masterFolderId = created.data.id;
-  await saveState(state);
-  return state.masterFolderId;
+  if (data.trashed || data.mimeType !== DRIVE_FOLDER_MIME || data.name !== MASTER_FOLDER_NAME) {
+    throw new Error('Incorrect Drive folder: Capture 2 must use Photographed Items 2.');
+  }
+  state.masterFolderId = folderId;
+  return folderId;
 }
 
 async function findFolderByName(drive, name, parentId) {
@@ -259,7 +225,7 @@ async function getNextLocatorFromDrive(drive, masterFolderId) {
     pageToken = result.data.nextPageToken;
   } while (pageToken);
 
-  return highest ? nextLocator(highest) : 'A1';
+  return highest ? nextLocator(highest) : '1A';
 }
 
 async function syncNextLocatorWithDrive(req, state) {
@@ -344,7 +310,7 @@ app.post('/api/state/next-locator', async (req, res) => {
   try {
     const locator = normalizeLocator(req.body.nextLocator);
     if (!validateLocator(locator)) {
-      return res.status(400).json({ error: 'Use locator format like A1, A99, AA1.' });
+      return res.status(400).json({ error: 'Use locator format like 1A, 1Z, 2A.' });
     }
 
     const state = await ensureState();
@@ -357,7 +323,10 @@ app.post('/api/state/next-locator', async (req, res) => {
   }
 });
 
+let lotUploadInProgress = false;
 app.post('/api/lots', upload.array('photos', 60), async (req, res) => {
+  if (lotUploadInProgress) return res.status(409).json({ error: 'Another lot is being uploaded. Retry after it finishes.' });
+  lotUploadInProgress = true;
   try {
     if (!req.files || req.files.length === 0) {
       return res.status(400).json({ error: 'Add at least one photo before submitting.' });
@@ -368,7 +337,7 @@ app.post('/api/lots', upload.array('photos', 60), async (req, res) => {
 
     const locator = normalizeLocator(req.body.locator || state.nextLocator);
     if (!validateLocator(locator)) {
-      return res.status(400).json({ error: 'Use locator format like A1, A99, AA1.' });
+      return res.status(400).json({ error: 'Use locator format like 1A, 1Z, 2A.' });
     }
 
     if (locator !== state.nextLocator) {
@@ -397,6 +366,8 @@ app.post('/api/lots', upload.array('photos', 60), async (req, res) => {
   } catch (error) {
     const clean = cleanError(error);
     res.status(clean.status || error.status || 500).json({ error: clean.message });
+  } finally {
+    lotUploadInProgress = false;
   }
 });
 
