@@ -1,0 +1,30 @@
+# Second capture station only. The existing service remains unmanaged here.
+services:
+  - type: web
+    name: auction-lot-capture-2
+    runtime: node
+    repo: https://github.com/wtrak/auction-lot-capture
+    branch: capture-2
+    region: oregon
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    autoDeployTrigger: commit
+    envVars:
+      - key: GOOGLE_CLIENT_ID
+        fromService:
+          name: auction-lot-capture
+          type: web
+          envVarKey: GOOGLE_CLIENT_ID
+      - key: GOOGLE_CLIENT_SECRET
+        fromService:
+          name: auction-lot-capture
+          type: web
+          envVarKey: GOOGLE_CLIENT_SECRET
+      - key: GOOGLE_REFRESH_TOKEN
+        fromService:
+          name: auction-lot-capture
+          type: web
+          envVarKey: GOOGLE_REFRESH_TOKEN
+      - key: GOOGLE_DRIVE_MASTER_FOLDER_ID
+        sync: false
